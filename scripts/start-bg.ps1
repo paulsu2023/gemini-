@@ -7,9 +7,14 @@ $root = Split-Path -Parent $PSScriptRoot
 $dataDir = Join-Path $root 'data'
 New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
 
-# 检查 3000 端口是否已有本项目的 node server.js 在运行
-$existing = Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'node.exe' -and $_.CommandLine -match 'server\.js' }
-if (-not $existing) {
+# 先直接探测 3000 端口是否已有本服务在响应（避免被其他项目的 mcp-server.js 误判）
+$alreadyUp = $false
+try {
+  $probe = Invoke-WebRequest -Uri 'http://127.0.0.1:3000/api/config' -UseBasicParsing -TimeoutSec 2
+  if ($probe.StatusCode -eq 200) { $alreadyUp = $true }
+} catch {}
+
+if (-not $alreadyUp) {
   $nodeExe = (Get-Command node).Source
   if (-not $nodeExe -and (Test-Path 'C:\Program Files\nodejs\node.exe')) {
     $nodeExe = 'C:\Program Files\nodejs\node.exe'
@@ -18,9 +23,11 @@ if (-not $existing) {
     Write-Host '未找到 Node.js，请先安装 Node.js >= 20' -ForegroundColor Red
     exit 1
   }
-  Start-Process -FilePath $nodeExe -ArgumentList 'server.js' -WorkingDirectory $root -WindowStyle Hidden `
+  $serverScript = Join-Path $root 'server.js'
+  $proc = Start-Process -FilePath $nodeExe -ArgumentList @($serverScript) -WorkingDirectory $root -WindowStyle Hidden -PassThru `
     -RedirectStandardOutput (Join-Path $dataDir 'server.log') `
     -RedirectStandardError (Join-Path $dataDir 'server.err.log')
+  if ($proc) { Set-Content -Path (Join-Path $dataDir 'server.pid') -Value $proc.Id -Encoding ascii }
 }
 
 # 等待服务就绪（最多 10 秒）
