@@ -10,12 +10,12 @@ const esc = (s = '') => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<
 const STAR = '<svg viewBox="0 0 64 64"><path d="M32 4c2 15 13 26 28 28-15 2-26 13-28 28-2-15-13-26-28-28C19 30 30 19 32 4z"/></svg>';
 
 const KINDS = {
-  chat: { label: '对话', icon: '💬', desc: '问答、写作、编程、读文件', ph: '输入消息，Enter 发送，Shift+Enter 换行…' },
-  image: { label: '画图', icon: '🎨', desc: '文生图、上传参考图改图', ph: '描述你想要的画面；可上传参考图让它改图…' },
-  video: { label: '视频', icon: '🎬', desc: 'Gemini Omni / Veo 3.1 文生与图生视频', ph: '描述视频画面与镜头运动；可上传参考图或首尾帧…' },
-  tts: { label: '语音', icon: '🔊', desc: '文字转自然语音', ph: '输入要朗读的文字…' },
-  music: { label: '音乐', icon: '🎵', desc: 'Lyria 3 词曲人声 / 纯音乐生成', ph: '描述想要的曲风、情绪、乐器、节奏或歌词（Lyria 3 支持上传参考图配乐）…' },
-  studio: { label: '综合', icon: '✨', desc: '单窗口自动融合对话、画图、视频、音乐、语音', ph: '像平时一样聊天，或直接说「画一张…」「做个视频…」「写一首歌…」「把上面那段读出来」…' },
+  chat: { label: '对话', icon: '💬', badge: '1M 上下文', desc: '问答、写作、编程、读文件', ph: '输入消息，Enter 发送，Shift+Enter 换行…' },
+  image: { label: '画图', icon: '🎨', badge: '约$0.034/张', desc: '文生图、上传参考图改图', ph: '描述你想要的画面；可上传参考图让它改图…' },
+  video: { label: '视频', icon: '🎬', badge: '约$0.07/秒', desc: 'Gemini Omni / Veo 3.1 文生与图生视频', ph: '描述视频画面与镜头运动；可上传参考图或首尾帧…' },
+  tts: { label: '语音', icon: '🔊', badge: '2,150 音色', desc: '文字转自然语音', ph: '输入要朗读的文字…' },
+  music: { label: '音乐', icon: '🎵', badge: '$0.04起', desc: 'Lyria 3 词曲人声 / 纯音乐生成', ph: '描述想要的曲风、情绪、乐器、节奏或歌词（Lyria 3 支持上传参考图配乐）…' },
+  studio: { label: '综合', icon: '✨', badge: '全能调度', desc: '单窗口自动融合对话、画图、视频、音乐、语音', ph: '像平时一样聊天，或直接说「画一张…」「做个视频…」「写一首歌…」「把上面那段读出来」…' },
 };
 const EXAMPLES = {
   chat: ['用通俗的话解释一下量子纠缠', '帮我写一封得体的请假邮件', '今天有哪些重要科技新闻？（打开联网搜索）', '写一个 Python 脚本批量重命名图片'],
@@ -602,9 +602,12 @@ function renderWelcome() {
       <div class="studio-brain-pills">${chatModels.map((m) => `<button type="button" data-studio-brain="${esc(m.id)}" class="${m.id === curBrain ? 'on' : ''}">${esc(m.name)}</button>`).join('')}</div>
     </div>`;
   }
-  w.innerHTML = `<h1>${hi}，<br>今天想用 <em>Gemini</em> 做点什么？</h1>
+  w.innerHTML = `<div class="welcome-eyebrow">宣纸工坊 · ALL-IN-ONE STUDIO</div>
+    <h1>${hi}，<br>今天想用 <em>Gemini</em> 做点什么？</h1>
     <p class="sub">对话、画图、做视频、合成语音、写歌、综合工作台 —— 选一种开始，随时在顶部切换模型。</p>
-    <div class="mode-cards">${Object.entries(KINDS).map(([k, v]) => `<button class="mode-card ${k === kind ? 'active' : ''}" data-kind="${k}" style="--k:var(--${k})"><div class="ic">${v.icon}</div><b>${v.label}</b><small>${v.desc}</small></button>`).join('')}</div>
+    <div class="mode-cards">${Object.entries(KINDS).map(([k, v]) => `<button class="mode-card ${k === kind ? 'active' : ''}" data-kind="${k}" style="--k:var(--${k})">
+      <div class="mode-card-top"><span class="mc-ic">${v.icon}</span><span class="mc-badge">${k === kind ? '当前模式' : esc(v.badge || '')}</span></div>
+      <b>${v.label}</b><small>${v.desc}</small></button>`).join('')}</div>
     ${kind === 'studio' ? extra : ''}<div class="examples">${(EXAMPLES[kind] || []).map((t) => `<button>${esc(t)}</button>`).join('')}</div>${kind === 'studio' ? '' : extra}`;
 }
 $('#welcome').addEventListener('click', (e) => {
@@ -703,7 +706,26 @@ function fillMsg(el, m) {
       }
       flushImgs();
       if (mimeType.startsWith('video/')) body += `<div class="gen-media" style="max-width:720px"><video src="${url}" controls playsinline loop></video><a class="dl" href="${url}" download="${name}">下载</a></div>`;
-      else if (mimeType.startsWith('audio/')) body += `<audio src="${url}" controls></audio> <a class="link-btn" href="${url}" download="${name}">下载音频</a>`;
+      else if (mimeType.startsWith('audio/')) {
+        const isMusic = /mpeg|mp3/i.test(mimeType) || /lyria/i.test(m.meta?.model || '') || (m.meta?.studioSteps || []).some((s) => s.kind === 'music');
+        const fmt = extOf(mimeType).toUpperCase();
+        const bars = [26,48,38,70,54,88,62,42,76,94,58,44,82,66,38,74,90,52,36,68,84,60,46,78,56,40,72,86,50,34,60,30];
+        body += `<div class="audio-card ${isMusic ? 'music' : 'tts'}">
+          <audio preload="metadata" src="${url}"></audio>
+          <div class="ac-head">
+            <span class="ac-icon">${isMusic ? '🎵' : '🎙'}</span>
+            <span class="ac-title">${isMusic ? 'AI 原创音乐作品' : 'AI 语音合成音频'}</span>
+            <span class="ac-badge">${esc(fmt)}</span>
+          </div>
+          <div class="ac-body">
+            <button type="button" class="ac-play" data-ac-play title="播放 / 暂停">▶</button>
+            <div class="ac-wave-wrap">
+              <div class="ac-wave" data-ac-wave title="点击跳转进度">${bars.map((h) => `<i style="height:${h}%"></i>`).join('')}</div>
+              <div class="ac-foot"><span class="ac-time">00:00 / --:--</span><a class="ac-dl" href="${url}" download="${name}">⬇ 下载 ${esc(fmt)}</a></div>
+            </div>
+          </div>
+        </div>`;
+      }
       return;
     }
     flushImgs();
@@ -736,6 +758,48 @@ function fillMsg(el, m) {
     ${meta.loading ? '' : `<div class="msg-actions"><button data-act="copy">复制</button><button data-act="remember" title="存入长期记忆">🧠 记住</button><button data-act="regen">重新生成</button><button data-act="delete">删除</button></div>`}</div>`;
   if (meta.loading) { const last = $$('.md', el).pop(); if (last && main.some((p) => p.text)) last.classList.add('cursor'); }
   enhanceCode(el);
+  bindAudioCards(el);
+}
+function fmtClock(sec) {
+  if (!isFinite(sec) || sec < 0) return '--:--';
+  const s = Math.floor(sec);
+  return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+}
+function bindAudioCards(root) {
+  $$('.audio-card', root).forEach((card) => {
+    if (card.dataset.bound) return;
+    card.dataset.bound = '1';
+    const audio = $('audio', card);
+    const playBtn = $('[data-ac-play]', card);
+    const wave = $('[data-ac-wave]', card);
+    const bars = $$('i', wave);
+    const timeEl = $('.ac-time', card);
+    const sync = () => {
+      const dur = audio.duration || 0;
+      const cur = audio.currentTime || 0;
+      const ratio = dur > 0 ? cur / dur : 0;
+      const lit = Math.round(ratio * bars.length);
+      bars.forEach((b, idx) => b.classList.toggle('on', idx < lit));
+      timeEl.textContent = `${fmtClock(cur)} / ${fmtClock(dur)}`;
+      playBtn.textContent = audio.paused ? '▶' : '⏸';
+    };
+    audio.addEventListener('loadedmetadata', sync);
+    audio.addEventListener('timeupdate', sync);
+    audio.addEventListener('ended', () => { audio.currentTime = 0; sync(); });
+    playBtn.onclick = () => {
+      if (audio.paused) {
+        $$('#thread .audio-card audio').forEach((a) => { if (a !== audio && !a.paused) a.pause(); });
+        audio.play().then(sync).catch(() => {});
+      } else { audio.pause(); sync(); }
+    };
+    wave.onclick = (ev) => {
+      if (!audio.duration) return;
+      const rect = wave.getBoundingClientRect();
+      const pct = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width));
+      audio.currentTime = pct * audio.duration;
+      sync();
+    };
+  });
 }
 function updateMsg(m) {
   const el = $(`.msg[data-id="${m.id}"]`);
