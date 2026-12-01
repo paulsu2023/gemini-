@@ -653,7 +653,8 @@ function renderThread() {
   renderWelcome();
   $('#thread').innerHTML = '';
   state.conv.messages.forEach((m) => $('#thread').appendChild(renderMsg(m)));
-  scrollBottom(true);
+  if (state.conv.messages.length) scrollBottom(true);
+  else $('#messages').scrollTop = 0;
 }
 function scrollBottom(force) {
   const el = $('#messages');
