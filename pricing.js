@@ -137,6 +137,16 @@ export const MODEL_PRICING = {
     promo: { musicPerTrack: 0.06, tag: '官方价 ($0.06/首 · 30秒WAV)' },
     standard: { musicPerTrack: 0.06, tag: '官方价 ($0.06/首 · 30秒WAV)' },
   },
+
+  // —— 实时语音通话 Live ——
+  'gemini-3.8-live': {
+    promo: { livePerMin: 0.025, tag: 'Live 实时语音参考价 (~$0.025/分钟)' },
+    standard: { livePerMin: 0.025, tag: 'Live 实时语音参考价 (~$0.025/分钟)' },
+  },
+  'gemini-live-2.5-flash-native-audio': {
+    promo: { livePerMin: 0.02, tag: 'Live 实时语音参考价 (~$0.02/分钟)' },
+    standard: { livePerMin: 0.02, tag: 'Live 实时语音参考价 (~$0.02/分钟)' },
+  },
 };
 
 export function getRate(modelId = '', mode = 'promo') {
@@ -208,6 +218,7 @@ export function formatUnitPrice(modelId, kind, mode = 'promo') {
 
 export function formatPriceBadge(modelId, kind, mode = 'promo') {
   const r = getRate(modelId, mode);
+  if (kind === 'live' && r.livePerMin) return `约$${r.livePerMin}/分`;
   if (kind === 'music' && r.musicPerTrack) return `$${r.musicPerTrack.toFixed(2)}/首`;
   if (kind === 'video' && r.videoPerSec) {
     const p = r.videoPerSec['720p'] ?? 0.1;

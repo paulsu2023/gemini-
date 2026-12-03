@@ -5,6 +5,7 @@ import express from 'express';
 import crypto from 'node:crypto';
 import { execSync } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -15,6 +16,7 @@ import { HttpsProxyAgent } from 'https-proxy-agent';
 import { GoogleAuth } from 'google-auth-library';
 import { GoogleGenAI } from '@google/genai';
 import { MODELS } from './models.js';
+import { attachLiveProxy } from './live-proxy.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 3000;
@@ -1329,8 +1331,12 @@ app.get('/api/discover', auth, async (req, res) => {
 });
 
 if (!process.env.VERCEL) {
-  app.listen(PORT, () => {
-    console.log(`✨ Gemini 体验已启动：http://localhost:${PORT}  （项目 ${PROJECT}${ACCESS_PASSWORD ? '，已开启访问密码' : ''}）`);
+  const httpServer = http.createServer(app);
+  attachLiveProxy(httpServer, {
+    client, resolveLocation, isLocalDirectRequest, parseUserToken, recordUsageEvent, recordUserActivity,
+  });
+  httpServer.listen(PORT, () => {
+    console.log(`✨ Gemini 体验已启动：http://localhost:${PORT}  （项目 ${PROJECT}${ACCESS_PASSWORD ? '，已开启访问密码' : ''}，已开启 Live 实时语音）`);
   });
 }
 

@@ -39,4 +39,7 @@ export const MODELS = [
   { id: 'lyria-3-pro-preview', name: 'Lyria 3 Pro (预览)', kind: 'music', api: 'interactions', location: 'global', desc: '完整歌曲（最长约3分钟，支持人声与歌词）' },
   { id: 'lyria-3-clip-preview', name: 'Lyria 3 Clip (预览)', kind: 'music', api: 'interactions', location: 'global', desc: '30 秒短曲 / BGM（支持人声与歌词）' },
   { id: 'lyria-002', name: 'Lyria 2 (纯音乐)', kind: 'music', api: 'predict', location: 'us-central1', desc: '30 秒 48kHz 纯音乐 WAV' },
+  // —— 实时语音通话（Vertex AI Live API 双向 WebSocket / us-central1） ——
+  { id: 'gemini-3.8-live', name: 'Gemini 3.8 Live', kind: 'live', location: 'us-central1', desc: '超低延迟实时双向语音通话 · 随时打断' },
+  { id: 'gemini-live-2.5-flash-native-audio', name: 'Gemini 2.5 Flash Live', kind: 'live', location: 'us-central1', desc: '原生语音实时对话 · 高性价比' },
 ];

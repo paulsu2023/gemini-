@@ -2,6 +2,7 @@
 // 数据全部存在浏览器 IndexedDB（对话、图片、视频），设置与提示词库存在 localStorage
 import { calcEventCost, formatUnitPrice, formatPriceBadge, estimateRunCost, USD_TO_CNY, getRate } from '/pricing.js';
 import { TTS_VOICES } from '/voices.js';
+import { createLiveController } from '/live.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -16,6 +17,7 @@ const KINDS = {
   tts: { label: '语音', icon: '🔊', badge: '2,150 音色', desc: '文字转自然语音', ph: '输入要朗读的文字…' },
   music: { label: '音乐', icon: '🎵', badge: '$0.04起', desc: 'Lyria 3 词曲人声 / 纯音乐生成', ph: '描述想要的曲风、情绪、乐器、节奏或歌词（Lyria 3 支持上传参考图配乐）…' },
   studio: { label: '综合', icon: '✨', badge: '全能调度', desc: '单窗口自动融合对话、画图、视频、音乐、语音', ph: '像平时一样聊天，或直接说「画一张…」「做个视频…」「写一首歌…」「把上面那段读出来」…' },
+  live: { label: '实时通话', icon: '📞', badge: 'Live 语音', desc: '超低延迟双向语音通话 · 随时开口打断', ph: '点击上方「开始通话」直接说话，或在通话中输入文字让它开口回答…' },
 };
 const EXAMPLES = {
   chat: ['用通俗的话解释一下量子纠缠', '帮我写一封得体的请假邮件', '今天有哪些重要科技新闻？（打开联网搜索）', '写一个 Python 脚本批量重命名图片'],
@@ -24,6 +26,7 @@ const EXAMPLES = {
   tts: ['大家好，欢迎来到 Gemini 体验，今天我们一起探索 AI 的无限可能。', '从前有座山，山里有座庙，庙里有个老和尚在给小和尚讲故事。'],
   music: ['一首温暖治愈的东京夏夜 City Pop，复古合成器贝斯，温柔中文女声演唱关于霓虹与晚风的歌', '清晨阳光咖啡馆里的轻快木吉他 Lo-Fi 纯音乐，100 BPM，温暖放松', '史诗级科幻电影预告片管弦乐，弦乐渐强与震撼铜管，充满希望感', '国风电子赛博混音，古筝与现代电子节拍结合，动感十足'],
   studio: ['帮我写一段 50 字的治愈晚安小故事，并用温柔的语气朗读出来', '画一张雨夜赛博朋克猫咖啡馆插图，再配一首 30 秒治愈 Lo-Fi 纯音乐', '生成一段航拍雪山云海日出的 8 秒视频', '对比一下 Gemini 4 Neon 和 Gemini 3.8 Flash 的适用场景'],
+  live: ['用中文陪我聊聊天，介绍一下你自己', '我们来练习英语口语吧，你当咖啡店店员', '给我讲一个简短有趣的冷知识'],
 };
 const voiceInfo = (id) => {
   const core = TTS_VOICES.find((v) => v.id === id);
@@ -85,6 +88,7 @@ const dbDel = (id) => idb('readwrite', (s) => s.delete(id));
 // ---------------- 状态 ----------------
 const state = {
   models: [], custom: LS.get('customModels', []), convs: [], conv: null,
+  liveState: 'idle', liveDetail: '点击下方按钮开始超低延迟实时语音通话', liveSecs: 0, liveTranscripts: [],
   prefs: {
     defaultModel: 'gemini-3.8-flash', defaultPreset: 'none', theme: 'light', sendKey: 'enter',
     memoryUser: LS.get('lastNickname', '') || 'default', memoryEnabled: true, memoryAutoExtract: true, memoryCloudSync: true,
@@ -407,7 +411,55 @@ $('#modelMenu').addEventListener('click', (e) => {
   }
   const item = e.target.closest('.mm-item'); if (item) selectModel(item.dataset.id);
 });
+function renderLiveLogHtml() {
+  if (!state.liveTranscripts.length) return '';
+  return `<div class="live-log" id="liveLog">${state.liveTranscripts.map((t) => `<div class="live-line ${t.role}"><small>${t.role === 'user' ? '你' : 'Gemini Live'}</small>${esc(t.text)}</div>`).join('')}</div>`;
+}
+const liveCtrl = createLiveController({
+  onStateChange: (st, detail, secs) => {
+    state.liveState = st;
+    state.liveDetail = detail || (st === 'idle' ? '点击下方按钮开始超低延迟实时语音通话' : '实时通话中');
+    state.liveSecs = secs || 0;
+    const stage = $('#liveStage');
+    if (stage) {
+      stage.classList.toggle('active', st === 'live');
+      const stEl = $('#liveStatusText'); if (stEl) stEl.textContent = state.liveDetail;
+      const tmEl = $('#liveTimerText'); if (tmEl) tmEl.textContent = st === 'live' ? `⏱ ${String(Math.floor(secs / 60)).padStart(2, '0')}:${String(secs % 60).padStart(2, '0')}` : '';
+      const callBtn = $('#liveToggleBtn');
+      if (callBtn) {
+        callBtn.classList.toggle('end', st !== 'idle');
+        callBtn.textContent = st === 'connecting' ? '⏳ 连接中…' : st === 'live' ? '⏹ 挂断通话' : '📞 开始实时通话';
+      }
+      const muteBtn = $('#liveMuteBtn');
+      if (muteBtn) {
+        muteBtn.style.display = st === 'live' ? '' : 'none';
+        muteBtn.textContent = liveCtrl.isMuted() ? '🔇 已静音' : '🎙 静音';
+      }
+    }
+  },
+  onTranscript: (role, text, forceNew = false) => {
+    if (role === 'turnComplete') { state.liveTurnDone = true; return; }
+    const last = state.liveTranscripts.at(-1);
+    if (!forceNew && !state.liveTurnDone && last && last.role === role) last.text += text;
+    else { state.liveTranscripts.push({ role, text }); state.liveTurnDone = false; }
+    if (state.liveTranscripts.length > 40) state.liveTranscripts = state.liveTranscripts.slice(-40);
+    const wrap = $('#liveLogWrap');
+    if (wrap) {
+      wrap.innerHTML = renderLiveLogHtml();
+      const log = $('#liveLog'); if (log) log.scrollTop = log.scrollHeight;
+    }
+  },
+  onLevel: (lv) => {
+    const ring = $('#liveOrbRing');
+    const orb = $('#liveOrb');
+    if (ring) { ring.style.transform = `scale(${1 + lv * 0.55})`; ring.style.opacity = String(0.35 + lv * 0.65); }
+    if (orb) orb.style.transform = `scale(${1 + lv * 0.1})`;
+  },
+  onError: (msg) => toast('⚠ ' + msg),
+});
+
 function selectModel(id) {
+  if (liveCtrl.isActive() && modelInfo(id).kind !== 'live') liveCtrl.stop();
   state.conv.model = id;
   $('#modelMenu').classList.remove('open');
   renderHeader(); renderPanel(); renderComposer(); renderWelcome();
@@ -602,15 +654,43 @@ function renderWelcome() {
       <div class="studio-brain-pills">${chatModels.map((m) => `<button type="button" data-studio-brain="${esc(m.id)}" class="${m.id === curBrain ? 'on' : ''}">${esc(m.name)}</button>`).join('')}</div>
     </div>`;
   }
+  if (kind === 'live') {
+    const curV = voiceInfo(state.conv.settings.voice);
+    const isLive = state.liveState === 'live';
+    const isConn = state.liveState === 'connecting';
+    extra = `<div class="live-stage ${isLive ? 'active' : ''}" id="liveStage">
+      <div class="live-orb-wrap"><div class="live-orb-ring" id="liveOrbRing"></div><div class="live-orb" id="liveOrb">🎙</div></div>
+      <div class="live-status" id="liveStatusText">${esc(state.liveDetail)}</div>
+      <div class="live-timer" id="liveTimerText">${isLive ? `⏱ ${String(Math.floor(state.liveSecs / 60)).padStart(2, '0')}:${String(state.liveSecs % 60).padStart(2, '0')}` : `当前模型：${esc(modelInfo(state.conv.model).name)} · 音色：${esc(curV.name || curV.id)}`}</div>
+      <div class="live-controls">
+        <button type="button" class="live-btn-call ${isLive || isConn ? 'end' : ''}" id="liveToggleBtn">${isConn ? '⏳ 连接中…' : isLive ? '⏹ 挂断通话' : '📞 开始实时通话'}</button>
+        <button type="button" class="btn" id="liveMuteBtn" style="${isLive ? '' : 'display:none'}">${liveCtrl.isMuted() ? '🔇 已静音' : '🎙 静音'}</button>
+      </div>
+      <div id="liveLogWrap" style="width:100%">${renderLiveLogHtml()}</div>
+    </div>`;
+  }
   w.innerHTML = `<div class="welcome-eyebrow">宣纸工坊 · ALL-IN-ONE STUDIO</div>
     <h1>${hi}，<br>今天想用 <em>Gemini</em> 做点什么？</h1>
-    <p class="sub">对话、画图、做视频、合成语音、写歌、综合工作台 —— 选一种开始，随时在顶部切换模型。</p>
+    <p class="sub">对话、画图、做视频、合成语音、写歌、实时通话、综合工作台 —— 选一种开始，随时在顶部切换模型。</p>
     <div class="mode-cards">${Object.entries(KINDS).map(([k, v]) => `<button class="mode-card ${k === kind ? 'active' : ''}" data-kind="${k}" style="--k:var(--${k})">
       <div class="mode-card-top"><span class="mc-ic">${v.icon}</span><span class="mc-badge">${k === kind ? '当前模式' : esc(v.badge || '')}</span></div>
       <b>${v.label}</b><small>${v.desc}</small></button>`).join('')}</div>
-    ${kind === 'studio' ? extra : ''}<div class="examples">${(EXAMPLES[kind] || []).map((t) => `<button>${esc(t)}</button>`).join('')}</div>${kind === 'studio' ? '' : extra}`;
+    ${kind === 'studio' || kind === 'live' ? extra : ''}<div class="examples">${(EXAMPLES[kind] || []).map((t) => `<button>${esc(t)}</button>`).join('')}</div>${kind === 'studio' || kind === 'live' ? '' : extra}`;
 }
 $('#welcome').addEventListener('click', (e) => {
+  if (e.target.id === 'liveToggleBtn') {
+    if (liveCtrl.isActive()) { liveCtrl.stop('已手动挂断'); return; }
+    state.liveTranscripts = [];
+    const c = state.conv;
+    const info = modelInfo(c.model);
+    liveCtrl.start({ model: c.model, location: info.location || 'us-central1', voice: c.settings.voice || 'Kore', systemInstruction: composeSystemInstruction(c.systemInstruction), token: state.token });
+    return;
+  }
+  if (e.target.id === 'liveMuteBtn') {
+    const m = liveCtrl.toggleMute();
+    e.target.textContent = m ? '🔇 已静音' : '🎙 静音';
+    return;
+  }
   const sbBtn = e.target.closest('[data-studio-brain]');
   if (sbBtn) { setStudioBrain(sbBtn.dataset.studioBrain); return; }
   const playBtn = e.target.closest('[data-vplay]');
@@ -964,6 +1044,16 @@ $('#sendBtn').onclick = () => isBusy() ? stopGen() : send();
 // ---------------- 发送与生成 ----------------
 async function send() {
   const conv = state.conv;
+  if (modelInfo(conv.model).kind === 'live') {
+    const text = input.value.trim();
+    if (!text) return;
+    if (!liveCtrl.isActive()) {
+      toast('请先点击上方「📞 开始实时通话」建立语音连接');
+      return;
+    }
+    if (liveCtrl.sendText(text)) { input.value = ''; autoGrow(); }
+    return;
+  }
   if (isBusy(conv.id)) return;
   const text = input.value.trim();
   if (!text && !state.attachments.length) return;
@@ -1307,10 +1397,15 @@ function renderPanel() {
       <div class="cost-card-sub">${esc(panelEst.detail)}${panelEst.tag ? ` · ${esc(panelEst.tag)}` : ''}</div>
     </div>`;
   }
-  if (kind === 'chat' || kind === 'image' || kind === 'studio') {
+  if (kind === 'chat' || kind === 'image' || kind === 'studio' || kind === 'live') {
     html += `<div class="field"><label>前置提示词（System）<small><button type="button" class="link-btn" id="savePreset">存为预设</button></small></label>
       <select id="presetSelect"><option value="">— 从提示词库选择 —</option>${state.presets.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select>
       <textarea id="sysInput" placeholder="例如：你是一位幽默的历史老师，回答要生动有趣…" style="margin-top:6px">${esc(c.systemInstruction)}</textarea></div>`;
+  }
+  if (kind === 'live') {
+    const curV = voiceInfo(s.voice);
+    html += `<div class="field"><label>通话音色<small>${esc(curV.gender)} · ${esc(curV.trait)}</small></label><select data-k="voice">${TTS_VOICES.map((v) => `<option value="${esc(v.id)}" ${v.id === s.voice ? 'selected' : ''}>${esc(v.name)} (${v.gender}·${esc(v.trait)})</option>`).join('')}</select></div>`;
+    html += `<p class="hint">实时通话走 Vertex AI Live API 双向 WebSocket（<code>us-central1</code>），支持直接说话并随时打断 AI，也可在通话中打字发给它。<br>注：等 GCP 项目开放 <code>gemini-4-live</code> 后，可在顶部模型菜单「自定义模型」填入 <code>gemini-4-live</code>（类型选「实时通话」、区域 <code>us-central1</code>）立即尝鲜。</p>`;
   }
   if (kind === 'studio') {
     const selModels = (k, field, label, allowAuto = false) => {
