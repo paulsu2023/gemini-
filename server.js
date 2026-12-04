@@ -1001,6 +1001,61 @@ function pcmToWav(pcm, rate = 24000, channels = 1, bits = 16) {
   h.writeUInt16LE(bits, 34); h.write('data', 36); h.writeUInt32LE(pcm.length, 40);
   return Buffer.concat([h, pcm]);
 }
+// 严格按 RIFF 块结构提取纯音频 data 块，丢弃尾部 C2PA/SynthID/LIST 等非音频元数据块（避免拼接时出现爆音杂音）
+function extractWavPcm(buf, fallbackRate = 24000) {
+  let rate = fallbackRate || 24000;
+  let channels = 1;
+  let bits = 16;
+  if (
+    buf.length >= 12
+    && buf.subarray(0, 4).toString('ascii') === 'RIFF'
+    && buf.subarray(8, 12).toString('ascii') === 'WAVE'
+  ) {
+    let offset = 12;
+    let pcm = null;
+    while (offset + 8 <= buf.length) {
+      const id = buf.subarray(offset, offset + 4).toString('ascii');
+      const size = buf.readUInt32LE(offset + 4);
+      const bodyStart = offset + 8;
+      const bodyEnd = Math.min(buf.length, bodyStart + size);
+      if (id === 'fmt ' && bodyEnd - bodyStart >= 16) {
+        channels = buf.readUInt16LE(bodyStart + 2) || 1;
+        rate = buf.readUInt32LE(bodyStart + 4) || rate;
+        bits = buf.readUInt16LE(bodyStart + 14) || 16;
+      } else if (id === 'data') {
+        pcm = buf.subarray(bodyStart, bodyEnd);
+      }
+      offset = bodyStart + size + (size % 2);
+      if (size === 0 && id === '\0\0\0\0') break;
+    }
+    if (pcm) {
+      const frameBytes = Math.max(2, channels * Math.round(bits / 8));
+      const alignedLen = pcm.length - (pcm.length % frameBytes);
+      return { pcm: pcm.subarray(0, alignedLen), rate, channels, bits };
+    }
+  }
+  const alignedLen = buf.length - (buf.length % 2);
+  return { pcm: buf.subarray(0, alignedLen), rate, channels, bits };
+}
+// 对每段 16-bit PCM 首尾做 5ms 线性淡入淡出，消除角色拼接边界的直流台阶咔嗒声
+function applyShortFade(pcm, rate = 24000, channels = 1, bits = 16, fadeMs = 5) {
+  if (bits !== 16 || pcm.length < 4) return pcm;
+  const out = Buffer.from(pcm);
+  const frameBytes = channels * 2;
+  const totalFrames = Math.floor(out.length / frameBytes);
+  const fadeFrames = Math.min(Math.round((rate * fadeMs) / 1000), Math.floor(totalFrames / 2));
+  if (fadeFrames <= 1) return out;
+  for (let i = 0; i < fadeFrames; i++) {
+    const gain = i / fadeFrames;
+    for (let ch = 0; ch < channels; ch++) {
+      const inOff = (i * channels + ch) * 2;
+      out.writeInt16LE(Math.round(out.readInt16LE(inOff) * gain), inOff);
+      const outOff = ((totalFrames - 1 - i) * channels + ch) * 2;
+      out.writeInt16LE(Math.round(out.readInt16LE(outOff) * gain), outOff);
+    }
+  }
+  return out;
+}
 async function synthesizeTtsSegment(location, model, text, voice = 'Kore', style = '') {
   const cleanStyle = String(style || '').trim();
   const partIn = cleanStyle ? { text, speechMetadata: { style: cleanStyle } } : { text };
@@ -1047,16 +1102,18 @@ app.post('/api/tts', auth, async (req, res) => {
         batchRes.forEach((r, idx) => { results[i + idx] = r; });
       }
 
-      const rate = results[0]?.rate || 24000;
-      const gap = Buffer.alloc(Math.round(rate * 0.28) * 2); // 280ms 角色切换自然停顿
+      const extracted = results.map((r) => extractWavPcm(r.rawBuf, r.rate));
+      const rate = extracted[0]?.rate || 24000;
+      const channels = extracted[0]?.channels || 1;
+      const bits = extracted[0]?.bits || 16;
+      const bytesPerFrame = channels * Math.round(bits / 8);
+      const gap = Buffer.alloc(Math.round(rate * 0.28) * bytesPerFrame); // 280ms 角色切换自然停顿
       const pcmParts = [];
       const totalUsage = { promptTokenCount: 0, candidatesTokenCount: 0, totalTokenCount: 0 };
       results.forEach((r, idx) => {
         if (idx > 0) pcmParts.push(gap);
-        // 若返回 WAV 则跳过 44 字节 WAV 头取纯 PCM
-        const pcm = (!r.isPcm && r.rawBuf.length > 44 && r.rawBuf.subarray(0, 4).toString('ascii') === 'RIFF')
-          ? r.rawBuf.subarray(44) : r.rawBuf;
-        pcmParts.push(pcm);
+        const seg = extracted[idx];
+        pcmParts.push(applyShortFade(seg.pcm, seg.rate, seg.channels, seg.bits, 5));
         if (r.usage) {
           totalUsage.promptTokenCount += r.usage.promptTokenCount || 0;
           totalUsage.candidatesTokenCount += r.usage.candidatesTokenCount || 0;
@@ -1064,7 +1121,7 @@ app.post('/api/tts', auth, async (req, res) => {
         }
       });
 
-      const wavData = pcmToWav(Buffer.concat(pcmParts), rate).toString('base64');
+      const wavData = pcmToWav(Buffer.concat(pcmParts), rate, channels, bits).toString('base64');
       const preview = valid.map((s) => `${s.role}:${s.text}`).join(' / ').slice(0, 120);
       const p1 = recordUserActivity(req.userNickname, { type: 'tts', model, preview });
       const p2 = recordUsageEvent({ user: req.userNickname, model, kind: 'tts', ok: true, ms: Date.now() - t0, usage: totalUsage });
