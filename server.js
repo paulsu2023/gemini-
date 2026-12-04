@@ -838,24 +838,38 @@ const STUDIO_TOOLS = [{
     },
     {
       name: 'generate_speech',
-      description: 'Convert text into spoken audio (TTS) when the user asks to read text aloud, dub, or create a voiceover.',
+      description: 'Convert text into spoken audio (TTS) when the user asks to read text aloud, read text from an image/comic/book, dub, or create a voiceover. Supports BOTH single-speaker (`text`) AND multi-speaker cast (`segments` with distinct voices for narrator, male, female, and named characters).',
       parameters: {
         type: 'OBJECT',
         properties: {
-          text: { type: 'STRING', description: 'The exact text to be spoken aloud.' },
+          text: { type: 'STRING', description: 'For single-speaker reading only: the exact text to be spoken aloud.' },
+          voice: { type: 'STRING', description: 'Optional single-speaker voice ID (e.g. Kore, Aoede, Leda, Puck, Charon, Fenrir, Orus, Zephyr).' },
+          style: { type: 'STRING', description: 'Optional single-speaker speaking tone or style instruction (e.g. 温柔舒缓、新闻播报).' },
+          segments: {
+            type: 'ARRAY',
+            description: 'PREFERRED whenever the text or uploaded image contains multiple speakers/roles (such as 旁白/narrator, 男生/male, 女生/female, or story/comic characters). Split every line in exact reading order and assign each role a distinct matching voice.',
+            items: {
+              type: 'OBJECT',
+              properties: {
+                role: { type: 'STRING', description: 'Role name, e.g. 旁白, 男生, 女生, 小明, 女孩' },
+                voice: { type: 'STRING', description: 'Voice ID matching role gender & vibe: Charon (沉稳旁白/磁性男), Puck (阳光少年/男), Fenrir (低沉有力男), Orus (成熟干练男), Aoede (温柔知性女), Leda (甜美少女/女), Kore (清晰专业女), Zephyr (明亮活泼女).' },
+                text: { type: 'STRING', description: 'Exact line to be spoken aloud by this role. NEVER include the role name prefix (like "男生：" or "旁白：") inside this text.' },
+                style: { type: 'STRING', description: 'Optional tone/emotion for this line (e.g. 旁白舒缓、开心惊喜、低声害羞、严肃).' },
+              },
+              required: ['role', 'voice', 'text'],
+            },
+          },
           model: {
             type: 'STRING',
-            description: 'Optional TTS model ID. Choose based on user request or explicit mention: gemini-3.8-flash-tts (default natural expressiveness), gemini-3.8-flash-lite-tts (fast/low-cost), gemini-2.5-pro-tts (high-precision Pro TTS), gemini-2.5-flash-tts.',
+            description: 'Optional TTS model ID: gemini-3.8-flash-tts (default natural expressiveness), gemini-3.8-flash-lite-tts (fast/low-cost), gemini-2.5-pro-tts (high-precision Pro TTS), gemini-2.5-flash-tts.',
           },
-          style: { type: 'STRING', description: 'Optional speaking tone or style instruction (e.g. 温柔舒缓、新闻播报).' },
         },
-        required: ['text'],
       },
     },
   ],
 }];
 
-const STUDIO_SYS_NOTE = '你正运行在「全能综合模式」下。普通问答、写作、编程、分析请直接文字回复；当用户要求画图/改图、生成视频、创作音乐/歌曲或语音朗读/配音时，请直接调用对应工具（generate_image / generate_video / generate_music / generate_speech），可同时调用多个工具。关于工具的 model 参数：如果用户在对话里明确点名了某个模型（如「用 Gemini 3 Pro Image」「用 Veo 3.1 Fast」「用 Lyria 3 Pro」「用 2.5 Pro TTS」），务必传入对应的准确模型 ID；若未点名，可根据任务需求自主选择最合适的模型（如海报/4K 选 gemini-3-pro-image、日常快速画图选 gemini-nano-banana-2.1、完整歌曲选 lyria-3-pro-preview、30秒BGM选 lyria-3-clip-preview、纯音乐WAV选 lyria-002）。调用工具前可简短说明一句，不要假装已经生成媒体文件。';
+const STUDIO_SYS_NOTE = '你正运行在「全能综合模式」下。普通问答、写作、编程、分析请直接文字回复；当用户要求画图/改图、生成视频、创作音乐/歌曲或语音朗读/配音时，请直接调用对应工具（generate_image / generate_video / generate_music / generate_speech），可同时调用多个工具。特别注意朗读/配音任务：如果用户上传的图片（如绘本、漫画、对话截图、书页）或提供的文字中包含多个角色（如旁白、男生、女生、不同人物对话），你必须仔细识别图/文中的每一句台词，使用 generate_speech 的 segments 数组按顺序拆分角色并分配不同性别/气质的音色（例如旁白用 Charon、男生用 Puck 或 Fenrir、女生用 Aoede 或 Leda，且每个角色全程保持固定音色、segments.text 里不要带「男生：」等前缀）。关于工具的 model 参数：用户点名了具体模型时务必传对应 ID，否则自主挑选最合适的模型。调用工具前可简短说明一句，不要假装已经生成媒体文件。';
 
 function buildConfig(body) {
   const s = body.settings || {};
@@ -987,29 +1001,85 @@ function pcmToWav(pcm, rate = 24000, channels = 1, bits = 16) {
   h.writeUInt16LE(bits, 34); h.write('data', 36); h.writeUInt32LE(pcm.length, 40);
   return Buffer.concat([h, pcm]);
 }
+async function synthesizeTtsSegment(location, model, text, voice = 'Kore', style = '') {
+  const cleanStyle = String(style || '').trim();
+  const partIn = cleanStyle ? { text, speechMetadata: { style: cleanStyle } } : { text };
+  const r = await client(location).models.generateContent({
+    model,
+    contents: [{ role: 'user', parts: [partIn] }],
+    config: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice || 'Kore' } } } },
+  });
+  const part = r.candidates?.[0]?.content?.parts?.find((p) => p.inlineData);
+  if (!part) throw new Error('模型没有返回音频');
+  const { mimeType, data } = part.inlineData;
+  const rawBuf = Buffer.from(data, 'base64');
+  const rate = Number(/rate=(\d+)/.exec(mimeType)?.[1] || 24000);
+  const isPcm = /L16|pcm/i.test(mimeType);
+  return { rawBuf, rate, isPcm, mimeType, usage: r.usageMetadata || null };
+}
+
 app.post('/api/tts', auth, async (req, res) => {
   const t0 = Date.now();
   try {
-    const { model, text, voice = 'Kore', style } = req.body;
-    const cleanStyle = String(style || '').trim();
-    const partIn = cleanStyle ? { text, speechMetadata: { style: cleanStyle } } : { text };
-    const r = await client(resolveLocation(model, req.body.location)).models.generateContent({
-      model,
-      contents: [{ role: 'user', parts: [partIn] }],
-      config: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } } },
-    });
-    const part = r.candidates?.[0]?.content?.parts?.find((p) => p.inlineData);
-    if (!part) throw new Error('模型没有返回音频');
-    let { mimeType, data } = part.inlineData;
-    if (/L16|pcm/i.test(mimeType)) {
-      const rate = Number(/rate=(\d+)/.exec(mimeType)?.[1] || 24000);
-      data = pcmToWav(Buffer.from(data, 'base64'), rate).toString('base64');
-      mimeType = 'audio/wav';
+    const { model = 'gemini-3.8-flash-tts', text = '', voice = 'Kore', style = '', segments } = req.body;
+    const loc = resolveLocation(model, req.body.location);
+
+    // 多角色分角配音模式：按顺序并行合成各角色台词并用自然停顿无缝拼接为一条完整 WAV
+    if (Array.isArray(segments) && segments.length > 0) {
+      const valid = segments
+        .map((s) => ({
+          role: String(s?.role || '旁白').trim(),
+          voice: String(s?.voice || voice || 'Kore').trim(),
+          text: String(s?.text || '').trim(),
+          style: String(s?.style || '').trim(),
+        }))
+        .filter((s) => s.text)
+        .slice(0, 30);
+      if (!valid.length) throw new Error('分角台词为空');
+
+      const results = new Array(valid.length);
+      const CONCURRENCY = 3;
+      for (let i = 0; i < valid.length; i += CONCURRENCY) {
+        const batch = valid.slice(i, i + CONCURRENCY);
+        const batchRes = await Promise.all(
+          batch.map((seg) => synthesizeTtsSegment(loc, model, seg.text, seg.voice, seg.style)),
+        );
+        batchRes.forEach((r, idx) => { results[i + idx] = r; });
+      }
+
+      const rate = results[0]?.rate || 24000;
+      const gap = Buffer.alloc(Math.round(rate * 0.28) * 2); // 280ms 角色切换自然停顿
+      const pcmParts = [];
+      const totalUsage = { promptTokenCount: 0, candidatesTokenCount: 0, totalTokenCount: 0 };
+      results.forEach((r, idx) => {
+        if (idx > 0) pcmParts.push(gap);
+        // 若返回 WAV 则跳过 44 字节 WAV 头取纯 PCM
+        const pcm = (!r.isPcm && r.rawBuf.length > 44 && r.rawBuf.subarray(0, 4).toString('ascii') === 'RIFF')
+          ? r.rawBuf.subarray(44) : r.rawBuf;
+        pcmParts.push(pcm);
+        if (r.usage) {
+          totalUsage.promptTokenCount += r.usage.promptTokenCount || 0;
+          totalUsage.candidatesTokenCount += r.usage.candidatesTokenCount || 0;
+          totalUsage.totalTokenCount += r.usage.totalTokenCount || 0;
+        }
+      });
+
+      const wavData = pcmToWav(Buffer.concat(pcmParts), rate).toString('base64');
+      const preview = valid.map((s) => `${s.role}:${s.text}`).join(' / ').slice(0, 120);
+      const p1 = recordUserActivity(req.userNickname, { type: 'tts', model, preview });
+      const p2 = recordUsageEvent({ user: req.userNickname, model, kind: 'tts', ok: true, ms: Date.now() - t0, usage: totalUsage });
+      if (process.env.VERCEL) await Promise.allSettled([p1, p2]);
+      return res.json({ mimeType: 'audio/wav', data: wavData, usage: totalUsage, segmentCount: valid.length });
     }
+
+    // 单人朗读模式
+    const one = await synthesizeTtsSegment(loc, model, text, voice, style);
+    const data = one.isPcm ? pcmToWav(one.rawBuf, one.rate).toString('base64') : one.rawBuf.toString('base64');
+    const mimeType = one.isPcm ? 'audio/wav' : one.mimeType;
     const p1 = recordUserActivity(req.userNickname, { type: 'tts', model, preview: text });
-    const p2 = recordUsageEvent({ user: req.userNickname, model, kind: 'tts', ok: true, ms: Date.now() - t0, usage: r.usageMetadata });
+    const p2 = recordUsageEvent({ user: req.userNickname, model, kind: 'tts', ok: true, ms: Date.now() - t0, usage: one.usage });
     if (process.env.VERCEL) await Promise.allSettled([p1, p2]);
-    res.json({ mimeType, data, usage: r.usageMetadata });
+    res.json({ mimeType, data, usage: one.usage });
   } catch (e) {
     const m = errMsg(e);
     const pErr = recordUsageEvent({ user: req.userNickname, model: req.body?.model, kind: 'tts', ok: false, error: m, ms: Date.now() - t0 });

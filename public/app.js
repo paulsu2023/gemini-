@@ -52,7 +52,7 @@ const DEFAULT_SETTINGS = {
   vAspect: '16:9', vDuration: 8, vResolution: '720p', vAudio: true, vCount: 1, vNegative: '', vEnhance: true, vPerson: 'allow_adult', vSeed: '',
   voice: 'Kore', ttsStyle: '',
   mInstrumental: false, mLyrics: '', mNegative: '', mSeed: '', mCount: 1,
-  studioChat: 'gemini-3.8-flash', studioImage: 'auto', studioVideo: 'auto',
+  studioChat: 'auto', studioImage: 'auto', studioVideo: 'auto',
   studioMusic: 'auto', studioTts: 'auto', studioForce: 'auto',
 };
 const DEFAULT_PRESETS = [
@@ -287,7 +287,7 @@ function setStudioBrain(id) {
   LS.set('studioBrain', id);
   renderHeader(); renderWelcome(); renderPanel(); renderComposer();
   if (!state.conv.draft) saveConv();
-  toast(`🧠 综合分析大脑已切换为：${modelInfo(id).name}`);
+  toast(id === 'auto' ? '✨ 综合模式已设为：按任务自动选模型' : `🧠 综合分析大脑已切换为：${modelInfo(id).name}`);
 }
 async function saveConv(c = state.conv) {
   if (!c || !c.messages.length) return;
@@ -368,8 +368,8 @@ $('#searchConv').addEventListener('input', renderConvList);
 function renderHeader() {
   const m = modelInfo(state.conv.model);
   if (m.kind === 'studio') {
-    const brain = modelInfo(state.conv.settings?.studioChat || 'gemini-3.8-flash');
-    $('#modelName').textContent = `综合 · ${brain.name}`;
+    const brainId = state.conv.settings?.studioChat || 'auto';
+    $('#modelName').textContent = brainId === 'auto' ? '综合 · 自动选模型' : `综合 · ${modelInfo(brainId).name}`;
   } else {
     $('#modelName').textContent = m.name;
   }
@@ -647,11 +647,11 @@ function renderWelcome() {
     </div>`;
   }
   if (kind === 'studio') {
-    const curBrain = state.conv.settings.studioChat || 'gemini-3.8-flash';
+    const curBrain = state.conv.settings.studioChat || 'auto';
     const chatModels = state.models.filter((m) => m.kind === 'chat');
     extra = `<div class="studio-brain-bar">
-      <div class="studio-brain-head"><span>🧠 选择综合分析模型（负责理解提示词与调度工具）</span><small>点击切换，已自动记忆偏好</small></div>
-      <div class="studio-brain-pills">${chatModels.map((m) => `<button type="button" data-studio-brain="${esc(m.id)}" class="${m.id === curBrain ? 'on' : ''}">${esc(m.name)}</button>`).join('')}</div>
+      <div class="studio-brain-head"><span>🧠 综合分析大脑（默认按任务自动选模型，也可手动固定）</span><small>支持看图多角色分角配音 · 自动记忆偏好</small></div>
+      <div class="studio-brain-pills"><button type="button" data-studio-brain="auto" class="${curBrain === 'auto' ? 'on' : ''}">✨ 按任务自动选模型</button>${chatModels.map((m) => `<button type="button" data-studio-brain="${esc(m.id)}" class="${m.id === curBrain ? 'on' : ''}">${esc(m.name)}</button>`).join('')}</div>
     </div>`;
   }
   if (kind === 'live') {
@@ -967,9 +967,9 @@ function renderComposer() {
     html += `<button class="chip" data-open-panel>${isL3 ? (/pro/i.test(state.conv.model) ? '🎼 完整歌曲 · 最长3分钟' : '🎵 30秒片段 · 含词曲') : '🎻 30秒纯音乐 WAV'}</button>`;
   }
   if (kind === 'studio') {
-    const curBrain = s.studioChat || 'gemini-3.8-flash';
+    const curBrain = s.studioChat || 'auto';
     const chatModels = state.models.filter((m) => m.kind === 'chat');
-    html += `<select id="studioBrainSelect" class="chip-select" title="切换分析提示词的聊天大脑模型">${chatModels.map((m) => `<option value="${esc(m.id)}" ${m.id === curBrain ? 'selected' : ''}>🧠 ${esc(m.name)}</option>`).join('')}</select>`;
+    html += `<select id="studioBrainSelect" class="chip-select" title="切换分析提示词的聊天大脑模型"><option value="auto" ${curBrain === 'auto' ? 'selected' : ''}>✨ 自动选模型</option>${chatModels.map((m) => `<option value="${esc(m.id)}" ${m.id === curBrain ? 'selected' : ''}>🧠 ${esc(m.name)}</option>`).join('')}</select>`;
     const curF = s.studioForce || 'auto';
     const forceBtns = [['auto', '✨ 自动判断'], ['chat', '💬 对话'], ['image', '🎨 画图'], ['video', '🎬 视频'], ['music', '🎵 音乐'], ['tts', '🔊 语音']];
     html += forceBtns.map(([v, l]) => `<button class="chip ${curF === v ? 'on' : ''}" data-studio-force="${v}">${l}</button>`).join('');
@@ -1196,9 +1196,28 @@ function resolveStudioSubModel(kind, requestedId, userPref, fallbackId) {
   return fallbackId;
 }
 
+function pickAutoChatModel(history, prefId) {
+  if (prefId && prefId !== 'auto') return prefId;
+  const lastText = (history.at(-1)?.parts || []).filter((p) => p.text).map((p) => p.text).join('\n');
+  // 1) 对话中直接点名聊天模型
+  if (/argon/i.test(lastText)) return 'gemini-4-argon';
+  if (/carbon/i.test(lastText)) return 'gemini-4-carbon';
+  if (/neon/i.test(lastText)) return 'gemini-4-neon';
+  if (/hydrogen/i.test(lastText)) return 'gemini-4-hydrogen';
+  if (/gemma\s*4/i.test(lastText)) return 'gemma-4-26b-a4b-it-maas';
+  if (/3\.1\s*pro/i.test(lastText)) return 'gemini-3.1-pro-preview';
+  // 2) 含媒体生成/看图配音/朗读任务 -> 用响应最快、多模态最稳的 3.8 Flash 调度
+  if (/(画|绘图|插画|海报|视频|作曲|写歌|音乐|朗读|配音|念出来|读出来|tts)/i.test(lastText)) return 'gemini-3.8-flash';
+  // 3) 复杂架构、深度分析、长文推理、完整编程 -> 自动升级到 Gemini 4 Neon
+  if (lastText.length > 220 || /(架构|重构|深度分析|推演|数学证明|算法优化|代码审查|系统设计|完整方案|财报分析|战略分析)/i.test(lastText)) {
+    return 'gemini-4-neon';
+  }
+  return 'gemini-3.8-flash';
+}
+
 async function runStudio(conv, info, history, msg, abort) {
   const s = conv.settings;
-  const chatId = s.studioChat || 'gemini-3.8-flash';
+  const chatId = pickAutoChatModel(history, s.studioChat);
   const imgFallback = s.studioImage && s.studioImage !== 'auto' ? s.studioImage : 'gemini-nano-banana-2.1';
   const vidFallback = s.studioVideo && s.studioVideo !== 'auto' ? s.studioVideo : 'gemini-omni-1.2-flash';
   const musFallback = s.studioMusic && s.studioMusic !== 'auto' ? s.studioMusic : 'lyria-3-clip-preview';
@@ -1293,12 +1312,28 @@ async function runStudio(conv, info, history, msg, abort) {
     } else if (call.name === 'generate_speech') {
       const targetId = resolveStudioSubModel('tts', args.model, s.studioTts, 'gemini-3.8-flash-tts');
       const m = modelInfo(targetId);
-      pushStep('tts', targetId);
-      setStatus(`🔊 正在调用 ${m.name} 合成语音…`);
-      const tSettings = { ...s, ttsStyle: args.style ?? s.ttsStyle };
-      const fakeConv = { ...conv, model: targetId, settings: tSettings };
-      const tHist = [{ role: 'user', parts: [{ text: args.text || '' }] }];
-      await runTTS(fakeConv, m, tHist, msg, abort);
+      const segs = Array.isArray(args.segments) ? args.segments.filter((x) => x?.text?.trim()) : [];
+      if (segs.length > 0) {
+        const roles = [...new Set(segs.map((x) => `${x.role || '角色'}:${x.voice || 'Kore'}`))];
+        pushStep('tts', targetId, `${roles.length}角色 · ${segs.length}句`);
+        setStatus(`🎭 正在用 ${m.name} 分角色配音（${roles.join(' / ')}，共 ${segs.length} 句）…`);
+        const scriptMd = `\n\n> **🎭 分角色配音台词**（${roles.map((r) => `\`${r}\``).join(' · ')}）\n`
+          + segs.map((x) => `> - **${x.role || '旁白'}**${x.style ? `（${x.style}）` : ''}：${x.text}`).join('\n');
+        msg.parts.push({ text: scriptMd });
+        if (state.conv === conv) updateMsg(msg);
+        const r = await apiJSON('/api/tts', { model: targetId, location: m.location, segments: segs });
+        if (abort?.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+        msg.parts.push({ inlineData: { mimeType: r.mimeType, data: r.data } });
+        msg.meta.usage = r.usage || msg.meta.usage;
+      } else {
+        const vId = args.voice || s.voice || 'Kore';
+        pushStep('tts', targetId, voiceInfo(vId).name || vId);
+        setStatus(`🔊 正在调用 ${m.name}（${voiceInfo(vId).name || vId}）合成语音…`);
+        const tSettings = { ...s, voice: vId, ttsStyle: args.style ?? s.ttsStyle };
+        const fakeConv = { ...conv, model: targetId, settings: tSettings };
+        const tHist = [{ role: 'user', parts: [{ text: args.text || '' }] }];
+        await runTTS(fakeConv, m, tHist, msg, abort);
+      }
     } else if (call.name === 'generate_video') {
       const targetId = resolveStudioSubModel('video', args.model, s.studioVideo, 'gemini-omni-1.2-flash');
       const m = modelInfo(targetId);
@@ -1417,8 +1452,8 @@ function renderPanel() {
         return `<option value="${esc(m.id)}" ${m.id === curVal ? 'selected' : ''}>${esc(m.name)}${p ? ` (${p})` : ''}</option>`;
       }).join('')}</select></div>`;
     };
-    html += `<div class="sec-title">1. 先选定聊天大脑</div>`;
-    html += selModels('chat', 'studioChat', '💬 聊天主模型', false);
+    html += `<div class="sec-title">1. 聊天与任务调度大脑</div>`;
+    html += selModels('chat', 'studioChat', '💬 聊天主模型', true);
     html += `<div class="sec-title">2. 媒体工具选型策略（对话里也可随时点名指定）</div>`;
     html += selModels('image', 'studioImage', '🎨 画图模型', true);
     html += selModels('video', 'studioVideo', '🎬 视频模型', true);
